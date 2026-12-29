@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>KuRuMi-Agent</title>
+<link rel="icon" href="logo.png">
+<link rel="apple-touch-icon" href="logo.png">
+<style>
+:root{--bg:#131314;--card:#1e1f20;--line:#333537;--tx:#e3e3e3;--mut:#9aa0a6;--ac:#8ab4f8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.6 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+button{background:none;border:0;color:var(--tx);font:inherit;cursor:pointer;border-radius:20px;padding:6px 10px}
+button:hover{background:#2c2d2f}
+header{display:flex;align-items:center;gap:8px;padding:8px 12px}
+header b{flex:1;background:linear-gradient(90deg,#4285f4,#9b72cb,#d96570);-webkit-background-clip:text;color:transparent;font-size:20px}
+#side{position:fixed;inset:0 auto 0 0;width:270px;background:var(--card);z-index:5;transform:translateX(-100%);transition:.2s;overflow:auto;padding:10px}
+#side.open{transform:none}
+#side div{display:flex}#side div button:first-child{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#chat{flex:1;overflow:auto;padding:10px}
+.wrap{max-width:780px;margin:auto}
+.msg{margin:14px 0;overflow-wrap:anywhere}
+.user{background:var(--card);border-radius:20px 20px 4px 20px;padding:10px 16px;margin-left:auto;width:fit-content;max-width:88%;white-space:pre-wrap}
+pre{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;position:relative}
+code{background:#2c2d2f;border-radius:4px;padding:1px 4px;font-size:14px}pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid var(--line);padding:4px 10px}
+a{color:var(--ac)}
+.meta{color:var(--mut);font-size:13px}
+.thumbs{display:flex;gap:6px;flex-wrap:wrap}.thumbs img{width:90px;height:90px;object-fit:cover;border-radius:10px}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px 10px;font-size:13px}
+.file{border:1px solid var(--line);border-radius:12px;padding:10px;margin:8px 0}
+.file img{max-width:100%;background:#fff;border-radius:8px}.file iframe{width:100%;height:320px;border:0;background:#fff;border-radius:8px}
+footer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+#box{max-width:780px;margin:auto;background:var(--card);border-radius:26px;padding:8px}
+#att{display:flex;gap:6px;flex-wrap:wrap;padding:0 6px}
+#row{display:flex;align-items:flex-end;gap:2px}
+textarea{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--tx);font:inherit;resize:none;max-height:160px;padding:6px}
+.on{background:#d93025!important}
+.logo{width:32px;height:32px;border-radius:50%;object-fit:cover}.logo.big{display:block;width:84px;height:84px;margin:18vh auto 0}
+h1.hi{margin-top:12px!important;margin-top:20vh;text-align:center;font-weight:500}
+</style>
+</head>
+<body>
+<nav id="side"></nav>
+<header><button id="menu">☰</button><img class="logo" src="logo.png" alt=""><b>KuRuMi-Agent</b><button id="speak" title="Uttor pore shonao">🔇</button><button id="new">＋ New</button></header>
+<main id="chat"><div class="wrap" id="list"></div></main>
+<footer><div id="box">
+  <div id="att"></div>
+  <div id="row">
+    <button id="add" title="File">📎</button><button id="cam" title="Camera">📷</button>
+    <textarea id="inp" rows="1" placeholder="Kichu jiggesh korun..."></textarea>
+    <button id="mic" title="Voice">🎤</button><button id="send">➤</button>
+  </div>
+</div></footer>
+<input type="file" id="file" multiple hidden>
+<input type="file" id="camera" accept="image/*" capture="environment" hidden>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let chats = [], cur, pending = [], busy = null, loading = 0, talk = false;
+
+// ---------- storage (IndexedDB, boro chobi o rakha jay) ----------
+let db;
+const openDB = new Promise(ok => { try { const r = indexedDB.open('agent', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('chats', { keyPath: 'id' });
+  r.onsuccess = () => { db = r.result; ok(); }; r.onerror = ok; } catch { ok(); } });
+const store = () => db.transaction('chats', 'readwrite').objectStore('chats');
+const save = c => { if (db && c.msgs.length) store().put(c); };
+
+// ---------- safe markdown (sob age escape hoy) ----------
+const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+  .replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+function md(src) {
+  return src.split(/^```/m).map((part, i) => {
+    if (i % 2) return '<pre><button class="copy">Copy</button><code>' + esc(part.replace(/^.*\n/, '')) + '</code></pre>';
+    let out = '', rows = [];
+    const flush = () => { if (rows.length) out += '<table>' + rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</table>'; rows = []; };
+    for (const l of part.split('\n')) {
+      if (/^\s*\|.*\|\s*$/.test(l)) { if (!/^[\s|:-]+$/.test(l)) rows.push(l.trim().slice(1, -1).split('|')); continue; }
+      flush();
+      const h = l.match(/^#{1,4}\s+(.*)/), b = l.match(/^\s*[-*]\s+(.*)/);
+      out += h ? '<h3>' + inline(h[1]) + '</h3>' : b ? '<div>• ' + inline(b[1]) + '</div>' : l.trim() ? '<div>' + inline(l) + '</div>' : '<br>';
+    }
+    flush(); return out;
+  }).join('');
+}
+
+// ---------- attachments ----------
+const libs = {};
+const lib = url => libs[url] ||= new Promise((ok, no) => { const s = el('script'); s.src = url; s.onload = ok; s.onerror = () => { delete libs[url]; no(new Error('Library load hoyni (internet check korun)')); }; document.head.append(s); });
+const CDN = 'https://cdnjs.cloudflare.com/ajax/libs/';
+function toJpeg(source, w, h, max = 1280) {
+  const k = Math.min(1, max / Math.max(w, h)), c = el('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(source, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .75).split(',')[1];
+}
+async function image(f) { const b = await createImageBitmap(f); return { images: [toJpeg(b, b.width, b.height)] }; }
+async function video(f) {
+  const v = el('video'), url = URL.createObjectURL(f); v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const wait = ev => new Promise((ok, no) => { const t = setTimeout(() => no(new Error('Ei video pora gelo na')), 15000);
+    v.addEventListener(ev, () => { clearTimeout(t); ok(); }, { once: true }); v.onerror = () => no(new Error('Video format support kore na')); });
+  try {
+    const ready = wait('loadeddata'); v.src = url; v.load(); await ready;
+    if (!isFinite(v.duration) || !v.videoWidth) throw new Error('Ei video pora gelo na');
+    const images = [];
+    for (let i = 0; i < 8; i++) { const s = wait('seeked'); v.currentTime = v.duration * (i + .5) / 8; await s; images.push(toJpeg(v, v.videoWidth, v.videoHeight, 768)); }
+    return { images, text: `(Video "${f.name}", ${Math.round(v.duration)}s: 8 ti frame porpor dewa holo, audio nei)` };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function pdf(f) {
+  await lib(CDN + 'pdf.js/3.11.174/pdf.min.js');
+  pdfjsLib.GlobalWorkerOptions.workerSrc = CDN + 'pdf.js/3.11.174/pdf.worker.min.js';
+  const d = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+  let text = '';
+  for (let i = 1; i <= Math.min(d.numPages, 100); i++) text += `\n[Page ${i}] ` + (await (await d.getPage(i)).getTextContent()).items.map(t => t.str).join(' ');
+  const images = [];
+  // Bangla/scan PDF-e text venge jay, tai prothom 6 page chobi hisebeo jay
+  for (let i = 1; i <= Math.min(d.numPages, 6); i++) {
+    const p = await d.getPage(i), vp = p.getViewport({ scale: 1.5 }), c = el('canvas');
+    c.width = vp.width; c.height = vp.height;
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    images.push(toJpeg(c, c.width, c.height));
+  }
+  return { images, text: `PDF "${f.name}" (${d.numPages} page):\n${text.slice(0, 100000)}` };
+}
+async function docText(f) {
+  const n = f.name.toLowerCase();
+  if (n.endsWith('.docx')) { await lib(CDN + 'mammoth/1.8.0/mammoth.browser.min.js'); return (await mammoth.extractRawText({ arrayBuffer: await f.arrayBuffer() })).value; }
+  if (/\.xlsx?$/.test(n)) { await lib(CDN + 'xlsx/0.18.5/xlsx.full.min.js'); const wb = XLSX.read(await f.arrayBuffer());
+    return wb.SheetNames.map(s => `[Sheet ${s}]\n` + XLSX.utils.sheet_to_csv(wb.Sheets[s])).join('\n'); }
+  if (/\.(zip|pptx)$/.test(n)) { await lib(CDN + 'jszip/3.10.1/jszip.min.js'); const z = await JSZip.loadAsync(f); let out = '';
+    for (const e of Object.values(z.files)) {
+      if (e.dir || out.length > 100000) continue;
+      if (n.endsWith('.pptx')) { if (/ppt\/slides\/slide\d+\.xml$/.test(e.name)) out += `\n[${e.name}] ` + (await e.async('string')).replace(/<[^>]+>/g, ' '); }
+      else if (/\.(txt|md|js|ts|py|java|kt|html|css|json|csv|xml|php|c|cpp|h|sh)$/i.test(e.name)) out += `\n--- ${e.name} ---\n` + await e.async('string');
+    }
+    return out; }
+  const t = await f.text();
+  if (t.slice(0, 4000).includes('\0')) throw new Error('Ei dhoroner file pora jay na');
+  return t;
+}
+async function addFiles(files) {
+  for (const f of files) {
+    loading++; drawAtt();
+    try {
+      if (f.size > 100e6) throw new Error('100MB-er beshi');
+      if (f.type.startsWith('audio/')) throw new Error('glm-5.3-flash audio shune na. 🎤 button diye kotha bolun');
+      const n = f.name.toLowerCase();
+      const a = f.type.startsWith('image/') ? await image(f) : f.type.startsWith('video/') ? await video(f)
+        : n.endsWith('.pdf') ? await pdf(f) : { text: `File "${f.name}":\n` + (await docText(f)).slice(0, 100000) };
+      pending.push({ name: f.name, ...a });
+    } catch (e) { alert(f.name + ': ' + e.message); }
+    loading--; drawAtt();
+  }
+}
+function drawAtt() {
+  $('att').replaceChildren(...pending.map((a, i) => { const b = el('button', 'chip', a.name + ' ✕'); b.onclick = () => { pending.splice(i, 1); drawAtt(); }; return b; }));
+  if (loading) $('att').append(el('span', 'meta', 'File porchi...'));
+}
+
+// ---------- file cards ----------
+function download(blob, name) { const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+function fileCard(f) {
+  const d = el('div', 'file'); d.append(el('div', '', '📄 ' + f.name));
+  const n = f.name.toLowerCase();
+  const b = el('button', 'chip', '⬇ Download'); b.onclick = () => download(new Blob([(n.endsWith('.csv') ? '\ufeff' : '') + f.content], { type: n.endsWith('.svg') ? 'image/svg+xml' : 'text/plain;charset=utf-8' }), f.name); d.append(b);
+  if (n.endsWith('.svg')) {
+    const img = el('img'); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(f.content);
+    const p = el('button', 'chip', '⬇ PNG'); p.onclick = () => { const w = img.naturalWidth || 1024, h = img.naturalHeight || 1024, c = el('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h); c.toBlob(x => download(x, f.name.replace(/svg$/i, 'png'))); };
+    d.append(p, img);
+  }
+  if (/\.html?$/.test(n)) { const p = el('button', 'chip', '▶ Preview'); p.onclick = () => { const i = el('iframe'); i.sandbox = 'allow-scripts'; i.srcdoc = f.content; d.append(i); p.remove(); }; d.append(p); }
+  return d;
+}
+
+// ---------- render ----------
+function bubble(m) {
+  if (m.role === 'user') {
+    const d = el('div', 'msg user', m.text);
+    if (m.files?.length) { const t = el('div', 'thumbs');
+      for (const a of m.files) { if (a.images?.length) { const i = el('img'); i.src = 'data:image/jpeg;base64,' + a.images[0]; i.title = a.name; t.append(i); } else t.append(el('span', 'chip', '📄 ' + a.name)); }
+      d.prepend(t); }
+    return d;
+  }
+  const d = el('div', 'msg'); d.status = el('div', 'meta'); d.body = el('div'); d.files = el('div');
+  d.body.innerHTML = md(m.content || ''); d.files.append(...(m.made || []).map(fileCard));
+  d.append(d.status, d.body, d.files); return d;
+}
+function show() {
+  $('list').replaceChildren(...cur.msgs.map(bubble));
+  if (!cur.msgs.length) { const i = el('img', 'logo big'); i.src = 'logo.png'; $('list').append(i, el('h1', 'hi', 'Assalamu alaikum! Ami KuRuMi. Ki sahajjo korbo?')); }
+  $('chat').scrollTop = 1e9;
+}
+function drawSide() {
+  $('side').replaceChildren(el('p', 'meta', 'Chats'), ...chats.filter(c => c.msgs.length).map(c => {
+    const d = el('div'), o = el('button', '', c.title), x = el('button', '', '🗑');
+    o.onclick = () => { if (busy) return; cur = c; show(); $('side').classList.remove('open'); };
+    x.onclick = () => { if (busy || !confirm('Chat muche felben?')) return; chats = chats.filter(k => k !== c); db && store().delete(c.id); if (cur === c) newChat(); drawSide(); };
+    d.append(o, x); return d; }));
+}
+function newChat() { if (busy) return; cur = { id: Date.now(), title: 'Notun chat', msgs: [] }; show(); $('side').classList.remove('open'); }
+
+// ---------- send ----------
+function payload(msgs) {
+  const list = msgs.map(apiMsg);
+  let room = 3.6e6;
+  for (let i = list.length - 1; i >= 0; i--) { // text age, notun theke purono
+    const size = new Blob([JSON.stringify({ ...list[i], images: [] })]).size;
+    if (size > room) { if (i === list.length - 1) throw new Error('Message/file onek boro. Choto file din.'); list.splice(0, i + 1); break; }
+    room -= size;
+  }
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].images) list[i].images = list[i].images.filter(x => x.length < room && (room -= x.length + 3) > 0);
+  return JSON.stringify({ messages: list });
+}
+const pass = () => { try { return localStorage.getItem('pass') || ''; } catch { return ''; } };
+const apiMsg = m => m.role === 'user'
+  ? { role: 'user', content: [m.text, ...(m.files || []).map(a => a.text).filter(Boolean)].filter(Boolean).join('\n\n') || 'Attachment dekho.', images: (m.files || []).flatMap(a => a.images || []) }
+  : { role: 'assistant', content: (m.content || '') + (m.made || []).map(f => `\n\n[Sent file ${f.name}]\n${f.content.slice(0, 20000)}`).join('') };
+
+async function send() {
+  if (busy) return busy.abort();
+  const text = $('inp').value.trim();
+  if (loading || (!text && !pending.length)) return;
+  const chat = cur, user = { role: 'user', text, files: pending }, bot = { role: 'assistant', content: '', made: [] };
+  if (!chat.msgs.length) { chat.title = (text || pending[0].name).slice(0, 40); chats.unshift(chat); $('list').replaceChildren(); }
+  chat.msgs.push(user); pending = []; $('inp').value = ''; $('inp').style.height = ''; drawAtt();
+  const node = bubble(bot); $('list').append(bubble(user), node); node.status.textContent = '✨ Vabchi...';
+  $('chat').scrollTop = 1e9; busy = new AbortController(); $('send').textContent = '■'; speechSynthesis?.cancel();
+  let error = '';
+  const on = e => {
+    const c = $('chat'), stick = c.scrollHeight - c.scrollTop - c.clientHeight < 80;
+    if (e.type === 'text') { bot.content += e.text; node.status.textContent = ''; node.body.innerHTML = md(bot.content); }
+    if (e.type === 'thinking') node.status.textContent = '✨ Vabchi...';
+    if (e.type === 'tool') node.status.textContent = { web_search: '🔎 Search: ', web_fetch: '🌐 Porchi: ', create_file: '📝 File: ' }[e.name] + e.info;
+    if (e.type === 'file') { bot.made.push(e); node.files.append(fileCard(e)); }
+    if (e.type === 'error') error = e.text;
+    if (stick) c.scrollTop = 1e9;
+  };
+  try {
+    const body = payload(chat.msgs);
+    let key = pass(), r;
+    for (;;) {
+      r = await fetch('/api/chat', { method: 'POST', signal: busy.signal, headers: { 'Content-Type': 'application/json', 'x-app-password': encodeURIComponent(key) }, body });
+      if (r.status !== 401) break;
+      key = prompt('App password din:');
+      if (key === null) throw new Error('Password lagbe');
+      try { localStorage.setItem('pass', key); } catch {}
+    }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Server error ' + r.status);
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) { const { done, value } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop(); lines.filter(Boolean).forEach(l => on(JSON.parse(l))); }
+  } catch (e) { if (e.name !== 'AbortError') error = e.message; }
+  node.status.textContent = error ? '⚠️ ' + error : '';
+  chat.msgs.push(bot); save(chat); busy = null; $('send').textContent = '➤'; drawSide();
+  if (talk && bot.content && window.speechSynthesis) {
+    const u = new SpeechSynthesisUtterance(bot.content.replace(/```[\s\S]*?```/g, '').replace(/[*#`|]/g, ''));
+    u.lang = /[\u0980-\u09FF]/.test(bot.content) ? 'bn-BD' : 'en-US'; speechSynthesis.speak(u);
+  }
+}
+
+// ---------- events ----------
+$('send').onclick = send;
+$('inp').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); if (!busy) send(); } };
+$('inp').oninput = e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; };
+$('inp').onpaste = e => { if (e.clipboardData.files.length) addFiles([...e.clipboardData.files]); };
+$('add').onclick = () => $('file').click();
+$('cam').onclick = () => $('camera').click();
+$('file').onchange = $('camera').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+document.ondragover = e => e.preventDefault();
+document.ondrop = e => { e.preventDefault(); addFiles([...e.dataTransfer.files]); };
+$('list').onclick = e => { if (e.target.className === 'copy') { navigator.clipboard.writeText(e.target.nextSibling.textContent); e.target.textContent = 'Copied'; } };
+$('menu').onclick = () => $('side').classList.toggle('open');
+$('chat').onclick = () => $('side').classList.remove('open');
+$('new').onclick = newChat;
+$('speak').onclick = () => { talk = !talk; $('speak').textContent = talk ? '🔊' : '🔇'; if (!talk) speechSynthesis?.cancel(); };
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec;
+$('mic').onclick = () => {
+  if (!SR) return alert('Ei browser-e voice nei. Chrome use korun.');
+  if (rec) return rec.stop();
+  rec = new SR(); rec.lang = 'bn-BD';
+  rec.onresult = e => { $('inp').value += ($('inp').value ? ' ' : '') + e.results[0][0].transcript; };
+  rec.onend = () => { rec = null; $('mic').classList.remove('on'); };
+  rec.start(); $('mic').classList.add('on');
+};
+newChat();
+openDB.then(() => { if (!db) return; store().getAll().onsuccess = e => { chats = [...chats, ...e.target.result.reverse()]; drawSide(); }; });
+</script>
+</body>
+</html>
