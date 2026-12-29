@@ -1,0 +1,5 @@
+{
+  "name": "kurumi-agent",
+  "private": true,
+  "engines": { "node": "22.x" }
+}
